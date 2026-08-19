@@ -1,0 +1,90 @@
+
+
+CHIP ALU {
+    IN  
+        x[16], y[16],  // 16-bit inputs        
+        zx, // zero the x input?
+        nx, // negate the x input?
+        zy, // zero the y input?
+        ny, // negate the y input?
+        f,  // compute out = x + y (if 1) or x & y (if 0)
+        no; // negate the out output?
+
+    OUT 
+        out[16], // 16-bit output
+        zr,      // 1 if (out == 0), 0 otherwise
+        ng,      // 1 if (out < 0), 0 otherwise
+        ov;      // 1 if overflow, 0 otherwise
+
+    PARTS:
+    //  x input processing 
+    // If zx == 1, x1 = 0, else x1 = x
+    Mux16(a=x, b=false, sel=zx, out=x1);
+    
+    // If nx == 1, x2 = !x1, else x2 = x1
+    Not16(in=x1, out=notx1);
+    Mux16(a=x1, b=notx1, sel=nx, out=x2);
+
+    // y input processing 
+    // If zy == 1, y1 = 0, else y1 = y
+    Mux16(a=y, b=false, sel=zy, out=y1);
+    
+    // If ny == 1, y2 = !y1, else y2 = y1
+    Not16(in=y1, out=noty1);
+    Mux16(a=y1, b=noty1, sel=ny, out=y2);
+
+    
+    // Compute x2 + y2 and x2 & y2
+    Add16(a=x2, b=y2, out=addXY);
+    And16(a=x2, b=y2, out=andXY);
+    
+    // Select between addition (f == 1) and bitwise AND (f == 0)
+    Mux16(a=andXY, b=addXY, sel=f, out=fXY);
+
+    // Output post-processing 
+    // If no == 1, negate the final result
+    Not16(in=fXY, out=notfXY);
+    
+    // Output assignment and extraction of parts for zr/ng flags
+    Mux16(a=fXY, b=notfXY, sel=no, out=out, out[15]=finalSign, out[0..7]=outLow, out[8..15]=outHigh);
+
+    // Status flags: zr and ng 
+    // zr: 1 if all bits of out are 0, 0 otherwise
+    Or8Way(in=outLow, out=orLow);
+    Or8Way(in=outHigh, out=orHigh);
+    Or(a=orLow, b=orHigh, out=orAll);
+    Not(in=orAll, out=zr);
+
+    // ng: 1 if out < 0 (i.e., bit 15 is 1)
+    Or(a=finalSign, b=false, out=ng);
+
+    // Extended Overflow Detection Logic 
+    // Reconstruct the sign bit of x2 (processed input x)
+    // signX = (x[15] AND NOT(zx)) XOR nx
+    Not(in=zx, out=notZx);
+    And(a=x[15], b=notZx, out=x1Bit15);
+    Xor(a=x1Bit15, b=nx, out=signX);
+
+    // Reconstruct the sign bit of y2 (processed input y)
+    // signY = (y[15] AND NOT(zy)) XOR ny
+    Not(in=zy, out=notZy);
+    And(a=y[15], b=notZy, out=y1Bit15);
+    Xor(a=y1Bit15, b=ny, out=signY);
+
+    // Reconstruct the sign bit of the addition result (before negation)
+    // signOut = finalSign XOR no
+    Xor(a=finalSign, b=no, out=signOut);
+
+    // 1. Check if sign of x and sign of y are the same (signX XNOR signY)
+    Xor(a=signX, b=signY, out=xXorY);
+    Not(in=xXorY, out=xXnorY);
+
+    // 2. Check if output sign has flipped compared to input x (signX XOR signOut)
+    Xor(a=signX, b=signOut, out=xXorOut);
+
+    // 3. Overflow occurred during addition if inputs had same sign but output sign changed
+    And(a=xXnorY, b=xXorOut, out=ovAddition);
+
+    // 4. Force overflow flag to 0 if we are not in addition mode (f == 0)
+    And(a=ovAddition, b=f, out=ov);
+}
